@@ -14,14 +14,17 @@
  * (edited history, changed tools, a new process) starts a fresh session that receives the
  * earlier conversation as text.
  *
- * Authentication is an Anthropic API key only. The session runs in `--bare` mode, which never
- * reads Claude.ai OAuth credentials or the keychain.
+ * Authentication is an Anthropic API key, or Claude Code's own login when the user chose it. With
+ * an API key the session runs in `--bare` mode, which never reads Claude.ai OAuth credentials or
+ * the keychain. With Claude Code login, Eaon never reads those credentials: Claude Code signs its
+ * own requests, and no API key from Eaon's environment reaches it.
  *
  * The SDK child process keeps Node's event loop alive only while a model response streams, so an
  * idle session never stops a finished `eaon -p` run from exiting.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import {
+	type AccountInfo,
 	type Options as AgentOptions,
 	query as agentQuery,
 	type Query,
@@ -49,11 +52,13 @@ import type {
 	TranscriptContext,
 	UserMessage,
 } from "../types.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { renderSystemMessageUpdate } from "../utils/text.ts";
 import { getCurrentSystemPrompt, getCurrentTools } from "../utils/transcript.ts";
+import { CLAUDE_AGENT_AUTH_ENV, CLAUDE_AGENT_CLAUDE_CODE_LOGIN } from "./claude-agent-sdk.lazy.ts";
 
 export type ClaudeAgentEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -99,7 +104,11 @@ function isPermanentApiStatus(status: number | null): boolean {
 	return status !== null && status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429;
 }
 
-// Environment variables that would move the session off the API key or off the Anthropic API.
+const DEFAULT_BASE_URL = "https://api.anthropic.com";
+const ACCOUNT_CHECK_TIMEOUT_MS = 30_000;
+
+// Environment variables that would move the session off the chosen auth or off the Anthropic API, or
+// that a parent Claude Code session leaks into Eaon (the entrypoint would misreport the client).
 const STRIPPED_ENV_VARS = [
 	"ANTHROPIC_AUTH_TOKEN",
 	"CLAUDE_CODE_OAUTH_TOKEN",
@@ -107,6 +116,7 @@ const STRIPPED_ENV_VARS = [
 	"CLAUDE_CODE_USE_VERTEX",
 	"CLAUDE_CODE_USE_FOUNDRY",
 	"CLAUDECODE",
+	"CLAUDE_CODE_ENTRYPOINT",
 ];
 
 type BridgeState = "idle" | "streaming" | "awaiting-tools" | "closed";
@@ -142,6 +152,8 @@ interface Bridge {
 	idleTimer: ReturnType<typeof setTimeout> | undefined;
 	stderr: string;
 	child: ChildProcess | undefined;
+	/** Claude Code reports no API key in use: requests bill its login's Claude plan, not per token. */
+	planBilled: boolean;
 }
 
 /** Ref the SDK child and its pipes while a response streams; unref them otherwise. */
@@ -165,6 +177,39 @@ interface InputQueue {
 	iterable: AsyncIterable<SDKUserMessage>;
 	push(content: ContentBlockParam[]): void;
 	close(): void;
+}
+
+/** The user chose Claude Code's own login, and no API key overrides it. */
+function usesClaudeCodeLogin(options: StreamOptions | undefined): boolean {
+	return !options?.apiKey && options?.env?.[CLAUDE_AGENT_AUTH_ENV] === CLAUDE_AGENT_CLAUDE_CODE_LOGIN;
+}
+
+/** Environment for the SDK child process. Without `apiKey`, Claude Code authenticates with its own login. */
+function buildEnv(baseUrl: string, apiKey: string | undefined, providerEnv: StreamOptions["env"]) {
+	const env: Record<string, string | undefined> = { ...process.env, ...providerEnv };
+	const oauthToken = env.CLAUDE_CODE_OAUTH_TOKEN;
+	delete env[CLAUDE_AGENT_AUTH_ENV];
+	for (const name of STRIPPED_ENV_VARS) delete env[name];
+	if (apiKey) {
+		env.ANTHROPIC_API_KEY = apiKey;
+		env.ANTHROPIC_BASE_URL = baseUrl;
+	} else {
+		// Claude Code's own sign-in, or the user's own `claude setup-token` token. Never an API key.
+		delete env.ANTHROPIC_API_KEY;
+		if (oauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
+		if (baseUrl === DEFAULT_BASE_URL) delete env.ANTHROPIC_BASE_URL;
+		else env.ANTHROPIC_BASE_URL = baseUrl;
+	}
+	env.CLAUDE_AGENT_SDK_CLIENT_APP = "eaon-code";
+	env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+	env.DISABLE_AUTOUPDATER = "1";
+	// Eaon owns context management and output truncation.
+	env.DISABLE_AUTO_COMPACT = "1";
+	env.MAX_MCP_OUTPUT_TOKENS = "1000000";
+	// Eaon declares its own tools. Deferred loading would hide them behind Claude Code's ToolSearch
+	// tool, which is disabled here.
+	env.ENABLE_TOOL_SEARCH = "false";
+	return env;
 }
 
 function createInputQueue(): InputQueue {
@@ -567,6 +612,9 @@ export function createClaudeAgentSdkStreams(streamsOptions: ClaudeAgentSdkStream
 		try {
 			for await (const message of bridge.query) {
 				if (bridge.state === "closed") return;
+				if (message.type === "system" && message.subtype === "init") {
+					bridge.planBilled = message.apiKeySource === "none";
+				}
 				if (message.type === "result" && bridge.ignoredResults > 0) {
 					bridge.ignoredResults--;
 					continue;
@@ -593,26 +641,12 @@ export function createClaudeAgentSdkStreams(streamsOptions: ClaudeAgentSdkStream
 		return tail.length > 0 ? `\n${tail}` : "";
 	}
 
-	function buildEnv(model: Model<"claude-agent-sdk">, apiKey: string, options: ClaudeAgentSdkOptions | undefined) {
-		const env: Record<string, string | undefined> = { ...process.env, ...options?.env };
-		for (const name of STRIPPED_ENV_VARS) delete env[name];
-		env.ANTHROPIC_API_KEY = apiKey;
-		env.ANTHROPIC_BASE_URL = model.baseUrl;
-		env.CLAUDE_AGENT_SDK_CLIENT_APP = "eaon-code";
-		env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
-		env.DISABLE_AUTOUPDATER = "1";
-		// Eaon owns context management and output truncation.
-		env.DISABLE_AUTO_COMPACT = "1";
-		env.MAX_MCP_OUTPUT_TOKENS = "1000000";
-		return env;
-	}
-
 	function createBridge(
 		model: Model<"claude-agent-sdk">,
 		context: TranscriptContext,
 		options: ClaudeAgentSdkOptions | undefined,
 		key: string,
-		apiKey: string,
+		apiKey: string | undefined,
 	): Bridge {
 		evict();
 		const tools = getCurrentTools(context.messages);
@@ -635,6 +669,7 @@ export function createClaudeAgentSdkStreams(streamsOptions: ClaudeAgentSdkStream
 			idleTimer: undefined,
 			stderr: "",
 			child: undefined,
+			planBilled: false,
 		};
 		const agentOptions: AgentOptions = {
 			model: model.id,
@@ -655,9 +690,10 @@ export function createClaudeAgentSdkStreams(streamsOptions: ClaudeAgentSdkStream
 					: { behavior: "deny", message: `Tool ${toolName} is not available.` },
 			thinking: thinkingEnabled ? { type: "adaptive", display: "summarized" } : { type: "disabled" },
 			...(bridge.effort ? { effort: bridge.effort } : {}),
-			env: buildEnv(model, apiKey, options),
-			// API key auth only: bare mode never reads Claude.ai OAuth credentials or the keychain.
-			extraArgs: { bare: null },
+			env: buildEnv(model.baseUrl, apiKey, options?.env),
+			// With an API key, bare mode never reads Claude.ai OAuth credentials or the keychain. Without
+			// one, Claude Code authenticates with its own login.
+			extraArgs: apiKey ? { bare: null } : {},
 			// Same as the SDK's own spawn, but the bridge holds the child so it can unref it when idle.
 			spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) => {
 				const child = spawn(command, args, {
@@ -760,7 +796,9 @@ export function createClaudeAgentSdkStreams(streamsOptions: ClaudeAgentSdkStream
 			if (usage.cache_creation_input_tokens != null) output.usage.cacheWrite = usage.cache_creation_input_tokens;
 			output.usage.totalTokens =
 				output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
-			output.usage.cost = calculateCost(model, output.usage);
+			output.usage.cost = bridge.planBilled
+				? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+				: calculateCost(model, output.usage);
 		};
 
 		const handleEvent = (event: BetaRawMessageStreamEvent) => {
@@ -917,7 +955,7 @@ export function createClaudeAgentSdkStreams(streamsOptions: ClaudeAgentSdkStream
 		model: Model<"claude-agent-sdk">,
 		context: TranscriptContext,
 		options: ClaudeAgentSdkOptions | undefined,
-		apiKey: string,
+		apiKey: string | undefined,
 		contextFingerprints: readonly string[],
 	): { bridge: Bridge; plan: InputPlan; fresh: boolean } {
 		const thinkingEnabled = options?.thinkingEnabled === true || model.thinkingLevelMap?.off === null;
@@ -943,8 +981,8 @@ export function createClaudeAgentSdkStreams(streamsOptions: ClaudeAgentSdkStream
 		let turn: Turn | undefined;
 
 		const run = async () => {
-			const apiKey = options?.apiKey;
-			if (!apiKey) throw new Error(`No API key for provider: ${model.provider}`);
+			const apiKey = options?.apiKey || undefined;
+			if (!apiKey && !usesClaudeCodeLogin(options)) throw new Error(`No API key for provider: ${model.provider}`);
 			if (options?.signal?.aborted) throw new Error("Request was aborted");
 			const contextFingerprints = context.messages.map(fingerprint);
 			const { bridge, plan, fresh } = acquire(model, context, options, apiKey, contextFingerprints);
@@ -986,7 +1024,9 @@ export function createClaudeAgentSdkStreams(streamsOptions: ClaudeAgentSdkStream
 	};
 
 	const streamSimple: StreamFunction<"claude-agent-sdk", SimpleStreamOptions> = (model, context, options) => {
-		if (!options?.apiKey) throw new Error(`No API key for provider: ${model.provider}`);
+		if (!options || (!options.apiKey && !usesClaudeCodeLogin(options))) {
+			throw new Error(`No API key for provider: ${model.provider}`);
+		}
 		return stream(model, context, {
 			...options,
 			thinkingEnabled: options.reasoning !== undefined,
@@ -1007,3 +1047,27 @@ const defaultStreams = createClaudeAgentSdkStreams();
 
 export const stream = defaultStreams.stream;
 export const streamSimple = defaultStreams.streamSimple;
+
+/** Ask Claude Code which account its own login uses. Starts the SDK process without sending a model request. */
+export async function getClaudeCodeAccount(signal: AbortSignal): Promise<AccountInfo> {
+	const input = createInputQueue();
+	const session = agentQuery({
+		prompt: input.iterable,
+		options: {
+			env: buildEnv(DEFAULT_BASE_URL, undefined, undefined),
+			tools: [],
+			settingSources: [],
+			strictMcpConfig: true,
+			persistSession: false,
+		},
+	});
+	try {
+		return await raceWithAbortSignal(
+			session.accountInfo(),
+			AbortSignal.any([signal, AbortSignal.timeout(ACCOUNT_CHECK_TIMEOUT_MS)]),
+		);
+	} finally {
+		input.close();
+		session.close();
+	}
+}

@@ -79,14 +79,18 @@ Without both variables, requests are sent unsigned and the gateway returns `401 
 
 ## Claude Agent
 
-The `claude-agent` provider runs Claude through Anthropic's [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview). Set `ANTHROPIC_API_KEY`, or run `/login claude-agent` and enter an Anthropic API key:
+The `claude-agent` provider runs Claude through Anthropic's [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview). Set `ANTHROPIC_API_KEY`, or run `/login claude-agent` and choose an authentication method:
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
 eaon-code --provider claude-agent --model claude-opus-5-5
 ```
 
-- Authentication is an Anthropic API key only. The SDK runs in `--bare` mode and never reads Claude.ai OAuth credentials or the keychain. Anthropic does not allow third-party apps to offer Claude.ai login or subscription limits through the Agent SDK; use [Claude Pro/Max](#claude-promax) for subscription auth.
+- **Anthropic API key** (default, supported). Requests bill per token to your Anthropic account. The SDK runs in `--bare` mode, so Claude Code reads no OAuth credentials, keychain entries, or `CLAUDE.md` files.
+- **Claude Code login** (opt-in). Requires Claude Code installed and signed in (`claude`, then `/login`). Eaon Code stores only this choice, never a secret: the SDK's Claude Code process authenticates with its own login, or with your own `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`. `ANTHROPIC_API_KEY` is removed from that process so it cannot bill per token by accident. Claude Code reports no API key for these requests, so Eaon Code shows their cost as $0; Anthropic decides whether they draw on plan limits or [extra usage](https://claude.ai/settings/usage).
+- An API key always wins: an `ANTHROPIC_API_KEY` passed on the command line or a stored key overrides the Claude Code login choice. A stored choice wins over `ANTHROPIC_API_KEY` in the environment.
+
+> **Policy warning.** Anthropic's Agent SDK documentation states: "Unless previously approved, Anthropic does not allow third party developers to offer claude.ai login or rate limits for their products, including agents built on the Claude Agent SDK." Eaon Code has no such approval. Anthropic has restricted accounts used this way before. Use **Claude Code login** at your own risk; an Anthropic API key is the supported method.
 - Eaon Code keeps its own agent loop, tools, and context management. Claude Code's built-in tools are disabled, and Eaon's tools reach the model through an in-process MCP server. One SDK session stays open per conversation and is reused while the conversation continues; edited history or changed tools start a new session that receives the earlier conversation as text.
 - Only adaptive-thinking models (Claude 4.6 and later) are listed. Thinking levels map to the SDK's effort setting.
 - The SDK installs a platform-specific native binary of about 300 MB as an optional dependency.

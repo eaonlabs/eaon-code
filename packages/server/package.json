@@ -1,6 +1,6 @@
 {
 	"name": "@eaonlabs/eaon-server",
-	"version": "1.1.9",
+	"version": "1.2.0",
 	"description": "experimental server package for pi",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -46,9 +46,9 @@
 		"node": ">=22.19.0"
 	},
 	"dependencies": {
-		"@eaonlabs/chord": "^1.1.9",
-		"@eaonlabs/eaon-agent-core": "^1.1.9",
-		"@eaonlabs/eaon-protocol": "^1.1.9"
+		"@eaonlabs/chord": "^1.2.0",
+		"@eaonlabs/eaon-agent-core": "^1.2.0",
+		"@eaonlabs/eaon-protocol": "^1.2.0"
 	},
 	"devDependencies": {
 		"shx": "0.4.0",

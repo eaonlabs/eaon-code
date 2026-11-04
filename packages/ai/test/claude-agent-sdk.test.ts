@@ -9,14 +9,29 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	CLAUDE_AGENT_AUTH_ENV,
+	CLAUDE_AGENT_CLAUDE_CODE_LOGIN,
+	type ClaudeCodeAccount,
+	getClaudeCodeAccount,
+} from "../src/api/claude-agent-sdk.lazy.ts";
+import {
 	type ClaudeAgentQuery,
 	type ClaudeAgentQueryFunction,
 	type ClaudeAgentSdkStreams,
 	createClaudeAgentSdkStreams,
 } from "../src/api/claude-agent-sdk.ts";
+import type { AuthEvent, AuthPrompt } from "../src/auth/types.ts";
 import { claudeAgentProvider } from "../src/providers/claude-agent.ts";
 import type { AssistantMessage, Message, Model, Tool, ToolResultMessage, UserMessage } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+
+// The Claude Code login check starts the real SDK process; tests answer it instead.
+vi.mock("../src/api/claude-agent-sdk.lazy.ts", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	getClaudeCodeAccount: vi.fn<(signal: AbortSignal) => Promise<ClaudeCodeAccount>>(),
+}));
+
+const CLAUDE_CODE_LOGIN_ENV = { [CLAUDE_AGENT_AUTH_ENV]: CLAUDE_AGENT_CLAUDE_CODE_LOGIN };
 
 interface FakeSession {
 	options: AgentOptions;
@@ -239,9 +254,10 @@ describe("claude-agent-sdk", () => {
 		}
 	});
 
-	it("starts an API-key-only session with Eaon tools over MCP", async () => {
+	it("starts an API key session in bare mode with Eaon tools over MCP", async () => {
 		vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "oauth-token");
 		vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-token");
+		vi.stubEnv("CLAUDE_CODE_ENTRYPOINT", "cli");
 		const fake = createFakeAgent();
 		api = createClaudeAgentSdkStreams({ query: fake.query });
 		const response = api.streamSimple(getModel(), context([user("hi", 1)]), {
@@ -266,6 +282,8 @@ describe("claude-agent-sdk", () => {
 		expect(session.options.env?.ANTHROPIC_API_KEY).toBe("sk-test");
 		expect(session.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
 		expect(session.options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+		expect(session.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
+		expect(session.options.env?.ENABLE_TOOL_SEARCH).toBe("false");
 
 		const listed = await session.client.listTools();
 		expect(listed.tools.map((tool) => tool.name)).toEqual(["read", "my_tool"]);
@@ -504,6 +522,53 @@ describe("claude-agent-sdk", () => {
 		expect(session.closed).toBe(true);
 	});
 
+	it("runs on Claude Code's own login when the user chose it", async () => {
+		vi.stubEnv("ANTHROPIC_API_KEY", "sk-from-env");
+		vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
+		vi.stubEnv("ANTHROPIC_BASE_URL", "https://proxy.example");
+		vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "own-setup-token");
+		const fake = createFakeAgent();
+		api = createClaudeAgentSdkStreams({ query: fake.query });
+		const response = api.streamSimple(getModel(), context([user("hi", 1)]), {
+			env: CLAUDE_CODE_LOGIN_ENV,
+			reasoning: "high",
+		});
+		const session = await fake.nextSession();
+		await session.nextInput();
+
+		expect(session.options.extraArgs).toEqual({});
+		const env = session.options.env ?? {};
+		expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+		expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+		expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
+		expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("own-setup-token");
+		expect(env[CLAUDE_AGENT_AUTH_ENV]).toBeUndefined();
+
+		// "none": Claude Code uses its claude.ai login, so the plan pays, not per-token billing.
+		session.emit({ type: "system", subtype: "init", apiKeySource: "none", uuid: "u", session_id: "s" });
+		session.respond(textResponse("msg_1", "hello"), { result: true });
+		const message = await response.result();
+		expect(message.stopReason).toBe("stop");
+		expect(message.usage).toMatchObject({ input: 10, output: 5, totalTokens: 65 });
+		expect(message.usage.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
+	});
+
+	it("uses an API key over a stored Claude Code login choice", async () => {
+		const fake = createFakeAgent();
+		api = createClaudeAgentSdkStreams({ query: fake.query });
+		const response = api.stream(getModel(), context([user("hi", 1)]), {
+			apiKey: "sk-test",
+			env: CLAUDE_CODE_LOGIN_ENV,
+		});
+		const session = await fake.nextSession();
+		await session.nextInput();
+		expect(session.options.extraArgs).toEqual({ bare: null });
+		expect(session.options.env?.ANTHROPIC_API_KEY).toBe("sk-test");
+		session.emit({ type: "system", subtype: "init", apiKeySource: "ANTHROPIC_API_KEY", uuid: "u", session_id: "s" });
+		session.respond(textResponse("msg_1", "hello"), { result: true });
+		expect((await response.result()).usage.cost.total).toBeGreaterThan(0);
+	});
+
 	it("requires an API key", async () => {
 		const fake = createFakeAgent();
 		api = createClaudeAgentSdkStreams({ query: fake.query });
@@ -514,5 +579,85 @@ describe("claude-agent-sdk", () => {
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toBe("No API key for provider: claude-agent");
 		expect(fake.sessions).toHaveLength(0);
+	});
+});
+
+describe("claude-agent auth", () => {
+	const auth = claudeAgentProvider().auth.apiKey!;
+	const signal = new AbortController().signal;
+	const ctx = (env: Record<string, string> = {}) => ({
+		env: async (name: string) => env[name],
+		fileExists: async () => false,
+	});
+
+	function interaction(answers: string[]) {
+		const prompts: AuthPrompt[] = [];
+		const events: AuthEvent[] = [];
+		return {
+			prompts,
+			events,
+			value: {
+				signal,
+				prompt: async (prompt: AuthPrompt) => {
+					prompts.push(prompt);
+					const answer = answers.shift();
+					if (answer === undefined) throw new Error("unexpected prompt");
+					return answer;
+				},
+				notify: (event: AuthEvent) => {
+					events.push(event);
+				},
+			},
+		};
+	}
+
+	it("resolves a stored key, the Claude Code login choice, and ANTHROPIC_API_KEY", async () => {
+		await expect(
+			auth.resolve({
+				ctx: ctx({ ANTHROPIC_API_KEY: "sk-env" }),
+				credential: { type: "api_key", key: "sk-stored" },
+				signal,
+			}),
+		).resolves.toMatchObject({ auth: { apiKey: "sk-stored" } });
+		await expect(
+			auth.resolve({
+				ctx: ctx({ ANTHROPIC_API_KEY: "sk-env" }),
+				credential: { type: "api_key", env: CLAUDE_CODE_LOGIN_ENV },
+				signal,
+			}),
+		).resolves.toEqual({ auth: { headers: {} }, env: CLAUDE_CODE_LOGIN_ENV, source: "Claude Code login" });
+		await expect(auth.resolve({ ctx: ctx({ ANTHROPIC_API_KEY: "sk-env" }), signal })).resolves.toEqual({
+			auth: { apiKey: "sk-env" },
+			source: "ANTHROPIC_API_KEY",
+		});
+		await expect(auth.resolve({ ctx: ctx(), signal })).resolves.toBeUndefined();
+	});
+
+	it("logs in with an API key", async () => {
+		const login = interaction(["api-key", "sk-entered"]);
+		await expect(auth.login!(login.value)).resolves.toEqual({ type: "api_key", key: "sk-entered" });
+		expect(login.prompts[0]).toMatchObject({ type: "select" });
+		expect(vi.mocked(getClaudeCodeAccount)).not.toHaveBeenCalled();
+	});
+
+	it("records the Claude Code login choice after Claude Code reports a sign-in", async () => {
+		vi.mocked(getClaudeCodeAccount).mockResolvedValueOnce({
+			email: "dev@example.com",
+			subscriptionType: "max",
+			tokenSource: "claude.ai",
+			apiProvider: "firstParty",
+		});
+		const login = interaction([CLAUDE_AGENT_CLAUDE_CODE_LOGIN]);
+		await expect(auth.login!(login.value)).resolves.toEqual({ type: "api_key", env: CLAUDE_CODE_LOGIN_ENV });
+		const info = login.events.find((event) => event.type === "info");
+		expect(info).toMatchObject({ type: "info" });
+		expect(info?.type === "info" ? info.message : "").toContain("dev@example.com, max");
+		expect(info?.type === "info" ? info.message : "").toContain("without approval");
+	});
+
+	it("refuses the Claude Code login choice when Claude Code is signed out", async () => {
+		vi.mocked(getClaudeCodeAccount).mockResolvedValueOnce({ tokenSource: "none", apiProvider: "firstParty" });
+		const login = interaction([CLAUDE_AGENT_CLAUDE_CODE_LOGIN]);
+		await expect(auth.login!(login.value)).rejects.toThrow("Claude Code is not signed in");
 	});
 });

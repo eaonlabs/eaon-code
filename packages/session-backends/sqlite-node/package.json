@@ -1,6 +1,6 @@
 {
 	"name": "@eaonlabs/eaon-session-backend-sqlite-node",
-	"version": "1.1.9",
+	"version": "1.2.0",
 	"description": "Node sqlite session backend for @eaonlabs/eaon-agent-core sessions",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -34,8 +34,8 @@
 		"node": ">=22.19.0"
 	},
 	"dependencies": {
-		"@eaonlabs/eaon-ai": "^1.1.9",
-		"@eaonlabs/eaon-agent-core": "^1.1.9"
+		"@eaonlabs/eaon-ai": "^1.2.0",
+		"@eaonlabs/eaon-agent-core": "^1.2.0"
 	},
 	"devDependencies": {
 		"@vitest/coverage-v8": "4.1.12",
