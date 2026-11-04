@@ -16,6 +16,7 @@ export const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	"amazon-bedrock": "us.anthropic.claude-opus-4-6-v1",
 	"ant-ling": "Ring-2.6-1T",
 	anthropic: "claude-opus-4-8",
+	"claude-agent": "claude-opus-5-5",
 	openai: "gpt-5.5",
 	eaon: "gpt-6-luna-free",
 	"azure-openai-responses": "gpt-5.4",

@@ -95,6 +95,7 @@ function getApiKeyEnvVars(provider: string): readonly string[] | undefined {
 		"google-vertex": "GOOGLE_CLOUD_API_KEY",
 		groq: "GROQ_API_KEY",
 		cerebras: "CEREBRAS_API_KEY",
+		"claude-agent": ANTHROPIC_API_KEY_ENV,
 		xai: "XAI_API_KEY",
 		typesafe: "TYPESAFE_API_KEY",
 		radius: "RADIUS_API_KEY",

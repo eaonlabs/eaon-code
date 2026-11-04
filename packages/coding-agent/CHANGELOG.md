@@ -11,6 +11,7 @@
 - Markdown transformer context includes `messageId` and `timestamp`.
 - `ctx.ui.custom()` accepts `blocked: { kind, message }`, so an inline dialog that waits for input reports blocked program status ([#11428](https://github.com/earendil-works/pi/issues/11428)).
 - `eaon.exec` caps stdout and stderr at 256 MiB by default. `maxBuffer` changes the limit; a command over the limit is terminated and returns `truncated: true` ([#11360](https://github.com/earendil-works/pi/issues/11360)).
+- Claude Agent provider: `--provider claude-agent` uses Claude through the Claude Agent SDK with `ANTHROPIC_API_KEY` or `/login claude-agent`. Defaults to `claude-opus-5-5`. See [docs/providers.md](docs/providers.md#claude-agent).
 
 ### Changed
 - Updated `undici` to 8.12.3 for upstream security fixes.

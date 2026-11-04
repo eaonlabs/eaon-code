@@ -6,6 +6,7 @@
 - Usage cost carries `totalFromProvider` so provider-reported totals are kept.
 - Terminal `pi-messages` events carry `responseModel`.
 - Added Claude Haiku 5.5 to the Eaon free gateway models.
+- Added the Claude Agent provider (`claude-agent`), which runs Claude 4.6+ models through the Claude Agent SDK with an Anthropic API key. Eaon tools reach the model through an in-process MCP server, SDK built-in tools are disabled, and one SDK session is reused per conversation.
 
 ### Fixed
 - Kimi K3.1 Pro and K3.1 Pro Highspeed use Kimi K3 settings and implied subscription costs.

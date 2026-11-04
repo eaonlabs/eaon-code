@@ -6,6 +6,7 @@ Eaon Code supports subscription-based providers via OAuth and API key providers 
 
 - [Subscriptions](#subscriptions)
 - [Eaon Free Gateway](#eaon-free-gateway)
+- [Claude Agent](#claude-agent)
 - [API Keys](#api-keys)
 - [Auth File](#auth-file)
 - [Cloud Providers](#cloud-providers)
@@ -76,6 +77,20 @@ eaon-code
 
 Without both variables, requests are sent unsigned and the gateway returns `401 eaon_apps_only`.
 
+## Claude Agent
+
+The `claude-agent` provider runs Claude through Anthropic's [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview). Set `ANTHROPIC_API_KEY`, or run `/login claude-agent` and enter an Anthropic API key:
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...
+eaon-code --provider claude-agent --model claude-opus-5-5
+```
+
+- Authentication is an Anthropic API key only. The SDK runs in `--bare` mode and never reads Claude.ai OAuth credentials or the keychain. Anthropic does not allow third-party apps to offer Claude.ai login or subscription limits through the Agent SDK; use [Claude Pro/Max](#claude-promax) for subscription auth.
+- Eaon Code keeps its own agent loop, tools, and context management. Claude Code's built-in tools are disabled, and Eaon's tools reach the model through an in-process MCP server. One SDK session stays open per conversation and is reused while the conversation continues; edited history or changed tools start a new session that receives the earlier conversation as text.
+- Only adaptive-thinking models (Claude 4.6 and later) are listed. Thinking levels map to the SDK's effort setting.
+- The SDK installs a platform-specific native binary of about 300 MB as an optional dependency.
+
 ## API Keys
 
 ### Environment Variables or Auth File
@@ -91,6 +106,7 @@ eaon-code
 |----------|----------------------|------------------|
 | AICheap | `AICHEAP_API_KEY` | `aicheap` |
 | Anthropic | `ANTHROPIC_API_KEY` | `anthropic` |
+| Claude Agent | `ANTHROPIC_API_KEY` | `claude-agent` |
 | Ant Ling | `ANT_LING_API_KEY` | `ant-ling` |
 | Azure OpenAI Responses | `AZURE_OPENAI_API_KEY` | `azure-openai-responses` |
 | OpenAI | `OPENAI_API_KEY` | `openai` |

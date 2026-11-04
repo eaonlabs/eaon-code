@@ -8,6 +8,7 @@ import { anthropicProvider } from "./anthropic.ts";
 import { azureOpenAIResponsesProvider } from "./azure-openai-responses.ts";
 import { basetenProvider } from "./baseten.ts";
 import { cerebrasProvider } from "./cerebras.ts";
+import { claudeAgentProvider } from "./claude-agent.ts";
 import { cloudflareAIGatewayProvider } from "./cloudflare-ai-gateway.ts";
 import { cloudflareWorkersAIProvider } from "./cloudflare-workers-ai.ts";
 import modelDataManifest from "./data/.manifest.json" with { type: "json" };
@@ -144,6 +145,7 @@ export function builtinProviders(): Provider[] {
 		azureOpenAIResponsesProvider(),
 		basetenProvider(),
 		cerebrasProvider(),
+		claudeAgentProvider(),
 		cloudflareAIGatewayProvider(),
 		cloudflareWorkersAIProvider(),
 		deepseekProvider(),
